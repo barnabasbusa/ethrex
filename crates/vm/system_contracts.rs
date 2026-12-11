@@ -93,6 +93,19 @@ pub const BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS: SystemContract = Sy
     active_since_fork: Hegota,
 };
 
+// EIP-8148 set sweep threshold request predeploy. Prototype: the EIP sets no
+// address yet, and the contract is not part of the Hegota fork definition, so
+// it is left out of `SYSTEM_CONTRACTS` and `HEGOTA_REQUEST_PREDEPLOYS`. Requests
+// are dequeued only on chains whose genesis deploys code at this address.
+pub const SWEEP_THRESHOLD_REQUEST_PREDEPLOY_ADDRESS: SystemContract = SystemContract {
+    address: H160([
+        0x00, 0x00, 0x35, 0x60, 0xFC, 0x19, 0x18, 0x1E, 0xD4, 0x57, 0x6A, 0x69, 0x0F, 0x3E, 0x63,
+        0x27, 0x1F, 0x00, 0x81, 0x48,
+    ]),
+    name: "SWEEP_THRESHOLD_REQUEST_PREDEPLOY_ADDRESS",
+    active_since_fork: Hegota,
+};
+
 pub const SYSTEM_CONTRACTS: [SystemContract; 9] = [
     BEACON_ROOTS_ADDRESS,
     HISTORY_STORAGE_ADDRESS,

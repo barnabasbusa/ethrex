@@ -9,8 +9,8 @@ use crate::system_contracts::{
     AMSTERDAM_REQUEST_PREDEPLOYS, BEACON_ROOTS_ADDRESS, BUILDER_DEPOSIT_CONTRACT_ADDRESS,
     BUILDER_EXIT_CONTRACT_ADDRESS, BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
     CONSOLIDATION_REQUEST_PREDEPLOY_ADDRESS, HEGOTA_REQUEST_PREDEPLOYS, HISTORY_STORAGE_ADDRESS,
-    PRAGUE_SYSTEM_CONTRACTS, SYSTEM_ADDRESS, VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
-    WITHDRAWAL_REQUEST_PREDEPLOY_ADDRESS,
+    PRAGUE_SYSTEM_CONTRACTS, SWEEP_THRESHOLD_REQUEST_PREDEPLOY_ADDRESS, SYSTEM_ADDRESS,
+    VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS, WITHDRAWAL_REQUEST_PREDEPLOY_ADDRESS,
 };
 use crate::{EvmError, ExecutionResult, SimulationTxError};
 use bytes::Bytes;
@@ -16832,6 +16832,45 @@ impl LEVM {
         }
     }
 
+    /// Dequeues the EIP-8148 set sweep threshold requests queued in the
+    /// predeploy, by a system call with empty calldata. Returns `None` on a
+    /// chain that does not deploy the predeploy; a failed call invalidates the
+    /// block.
+    pub(crate) fn dequeue_sweep_threshold_requests(
+        block_header: &BlockHeader,
+        db: &mut GeneralizedDatabase,
+        vm_type: VMType,
+        crypto: &dyn Crypto,
+    ) -> Result<Option<ExecutionReport>, EvmError> {
+        if let VMType::L2(_) = vm_type {
+            return Err(EvmError::InvalidEVM(
+                "dequeue_sweep_threshold_requests should not be called for L2 VM".to_string(),
+            ));
+        }
+
+        let predeploy = SWEEP_THRESHOLD_REQUEST_PREDEPLOY_ADDRESS.address;
+        if db.get_account_code(predeploy)?.is_empty() {
+            return Ok(None);
+        }
+
+        let report = generic_system_contract_levm(
+            block_header,
+            Bytes::new(),
+            db,
+            predeploy,
+            SYSTEM_ADDRESS,
+            vm_type,
+            crypto,
+        )?;
+
+        match report.result {
+            TxResult::Success => Ok(Some(report)),
+            TxResult::Revert(vm_error) => Err(EvmError::SystemContractCallFailed(format!(
+                "REVERT when dequeuing set sweep threshold requests with error: {vm_error:?}. According to EIP-8148, the revert of this system call invalidates the block.",
+            ))),
+        }
+    }
+
     pub fn create_access_list(
         mut tx: GenericTransaction,
         header: &BlockHeader,
@@ -17009,6 +17048,8 @@ struct SystemRequestsData {
     amsterdam_builder_data: Option<(Vec<u8>, Vec<u8>)>,
     /// EIP-8483 validator and builder post-quantum registration request data (Hegota+).
     hegota_pq_registration_data: Option<(Vec<u8>, Vec<u8>)>,
+    /// EIP-8148 set sweep threshold request data (Hegota+, when the predeploy exists).
+    sweep_threshold_data: Option<Vec<u8>>,
 }
 
 /// Runs the DB-mutating Prague/Amsterdam system request calls (`read_withdrawal_requests`,
@@ -17076,11 +17117,19 @@ fn extract_system_requests_levm(
     } else {
         None
     };
+    // EIP-8148: after the EIP-8483 registrations, the set sweep threshold requests.
+    let sweep_threshold_data = if fork >= Fork::Hegota {
+        LEVM::dequeue_sweep_threshold_requests(header, db, vm_type, crypto)?
+            .map(|report| report.output.into())
+    } else {
+        None
+    };
     Ok(Some(SystemRequestsData {
         withdrawals_data,
         consolidation_data,
         amsterdam_builder_data,
         hegota_pq_registration_data,
+        sweep_threshold_data,
     }))
 }
 
@@ -17093,7 +17142,7 @@ fn finish_all_requests_levm(
         .ok_or(EvmError::InvalidDepositRequest)?;
     let withdrawals = Requests::from_withdrawals_data(sys.withdrawals_data);
     let consolidation = Requests::from_consolidation_data(sys.consolidation_data);
-    let mut requests = Vec::with_capacity(7);
+    let mut requests = Vec::with_capacity(8);
     requests.push(deposits);
     requests.push(withdrawals);
     requests.push(consolidation);
@@ -17104,6 +17153,9 @@ fn finish_all_requests_levm(
     if let Some((validator_data, builder_data)) = sys.hegota_pq_registration_data {
         requests.push(Requests::ValidatorPqRegistration(validator_data));
         requests.push(Requests::BuilderPqRegistration(builder_data));
+    }
+    if let Some(sweep_threshold_data) = sys.sweep_threshold_data {
+        requests.push(Requests::SweepThreshold(sweep_threshold_data));
     }
     Ok(requests)
 }
